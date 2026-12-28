@@ -83,6 +83,7 @@ function subcourse_available_courses($userid = null) {
  * @return stdClass containing grades array and gradeitem info
  */
 function subcourse_fetch_refgrades($subcourseid, $refcourseid, $gradeitemonly = false, $userids = [], $fetchpercentage = false) {
+    global $DB;
 
     if (empty($refcourseid)) {
         throw new coding_exception('Empty referenced course id');
@@ -114,31 +115,33 @@ function subcourse_fetch_refgrades($subcourseid, $refcourseid, $gradeitemonly = 
     if (!$gradeitemonly) {
         // Get grades.
 
-        if (!is_array($userids)) {
-            $userids = [$userids];
-        }
+        $userids = (array) $userids;
 
         $cm = get_coursemodule_from_instance("subcourse", $subcourseid);
         $context = context_module::instance($cm->id);
 
-        $users = get_users_by_capability(
-            $context,
-            'mod/subcourse:begraded',
-            'u.id,u.lastname',
-            'u.lastname',
-            '',
-            '',
-            '',
-            '',
-            false,
-            true
-        );
+        if ($userids) {
+            // Only some users: do not load everybody enrolled in the course.
+            $users = array_filter(
+                $DB->get_records_list('user', 'id', $userids, '', 'id, lastname'),
+                fn($user) => has_capability('mod/subcourse:begraded', $context, $user->id, false)
+            );
+        } else {
+            $users = get_users_by_capability(
+                $context,
+                'mod/subcourse:begraded',
+                'u.id,u.lastname',
+                'u.lastname',
+                '',
+                '',
+                '',
+                '',
+                false,
+                true
+            );
+        }
 
         foreach ($users as $user) {
-            if ($userids && !in_array($user->id, $userids)) {
-                continue;
-            }
-
             $grade = new grade_grade(['itemid' => $refgradeitem->id, 'userid' => $user->id]);
 
             $return->grades[$user->id] = new stdClass();
@@ -250,7 +253,11 @@ function subcourse_grades_update(
             'itemnumber' => 0,
         ]);
 
-        $gs = grade_grade::fetch_all(['itemid' => $gi->id]);
+        // With some users only, load only their grades: a course can have tens of thousands of them.
+        $userids = (array) $userids;
+        $gs = $userids
+            ? grade_grade::fetch_users_grades($gi, $userids, false)
+            : grade_grade::fetch_all(['itemid' => $gi->id]);
 
         if (!empty($gs)) {
             foreach ($gs as $g) {
