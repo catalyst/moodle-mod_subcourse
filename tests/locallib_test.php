@@ -102,6 +102,66 @@ final class locallib_test extends \advanced_testcase {
     }
 
     /**
+     * Fetching the grade of one user must not load the grades of everybody in the course.
+     *
+     * @covers ::subcourse_fetch_refgrades
+     * @covers ::subcourse_grades_update
+     */
+    public function test_subcourse_grades_update_single_user_reads(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $generator = $this->getDataGenerator();
+
+        $metacourse = $generator->create_course();
+        $refcourse = $generator->create_course();
+        $subcourse = $generator->create_module('subcourse', [
+            'course' => $metacourse->id,
+            'refcourse' => $refcourse->id,
+        ]);
+        $gi = new \grade_item($generator->create_grade_item(['courseid' => $refcourse->id]), false);
+
+        $students = [];
+        for ($i = 0; $i < 12; $i++) {
+            $students[$i] = $generator->create_user();
+            $generator->enrol_user($students[$i]->id, $metacourse->id, 'student');
+            $generator->enrol_user($students[$i]->id, $refcourse->id, 'student');
+            $gi->update_final_grade($students[$i]->id, 50 + $i, 'test');
+        }
+        grade_regrade_final_grades($refcourse->id);
+        $teacher = $generator->create_user();
+        $generator->enrol_user($teacher->id, $metacourse->id, 'editingteacher');
+
+        // Only the requested user comes back, and only when the user is graded in the subcourse.
+        $one = subcourse_fetch_refgrades($subcourse->id, $refcourse->id, false, $students[3]->id);
+        $this->assertSame([(int) $students[3]->id], array_map('intval', array_keys($one->grades)));
+        $this->assertEquals(53, $one->grades[$students[3]->id]->rawgrade);
+        $this->assertSame([], subcourse_fetch_refgrades($subcourse->id, $refcourse->id, false, [$teacher->id])->grades);
+        $this->assertCount(12, subcourse_fetch_refgrades($subcourse->id, $refcourse->id)->grades);
+
+        // One user costs far fewer reads than everybody.
+        $before = $DB->perf_get_reads();
+        subcourse_fetch_refgrades($subcourse->id, $refcourse->id, false, [$students[4]->id]);
+        $single = $DB->perf_get_reads() - $before;
+        $before = $DB->perf_get_reads();
+        subcourse_fetch_refgrades($subcourse->id, $refcourse->id);
+        $all = $DB->perf_get_reads() - $before;
+        $this->assertLessThan($all, $single);
+
+        // The hidden state still follows the referenced course for the updated user.
+        $refitem = \grade_item::fetch_course_item($refcourse->id);
+        $refgrade = \grade_grade::fetch(['itemid' => $refitem->id, 'userid' => $students[5]->id]);
+        $refgrade->grade_item = $refitem;
+        $refgrade->set_hidden(1);
+        subcourse_grades_update($metacourse->id, $subcourse->id, $refcourse->id, null, false, false, $students[5]->id, false);
+        $metaitem = \grade_item::fetch(['courseid' => $metacourse->id, 'itemmodule' => 'subcourse',
+            'iteminstance' => $subcourse->id]);
+        $this->assertEquals(1, \grade_grade::fetch(['itemid' => $metaitem->id, 'userid' => $students[5]->id])->hidden);
+        $this->assertEquals(55, \grade_grade::fetch(['itemid' => $metaitem->id, 'userid' => $students[5]->id])->finalgrade);
+    }
+
+    /**
      * Test that calling {see subcourse_set_module_viewed()} does not raise errors.
      *
      * @covers ::subcourse_set_module_viewed
